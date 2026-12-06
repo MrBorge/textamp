@@ -35,7 +35,7 @@ pub struct SavedState {
     pub queue: Option<SavedQueue>,
 }
 
-/// a queue saved by another rexamp version may not parse..
+/// a queue saved by another textamp version may not parse..
 /// dropping it is "better" than refusing to start
 fn queue_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<SavedQueue>, D::Error> {
     let v = serde_json::Value::deserialize(d)?;
@@ -62,7 +62,7 @@ impl Default for SavedState {
 }
 
 pub fn dirs() -> Result<ProjectDirs> {
-    ProjectDirs::from("", "", "rexamp").context("no home directory")
+    ProjectDirs::from("", "", "textamp").context("no home directory")
 }
 
 fn config_path() -> Result<PathBuf> {

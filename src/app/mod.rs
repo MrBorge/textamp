@@ -9,6 +9,7 @@ pub mod playback;
 pub mod queue;
 mod reporting;
 pub mod state;
+pub mod visualizer;
 
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex};
@@ -27,7 +28,9 @@ use crate::cast::Device;
 use crate::config::{self, SavedState};
 use crate::media_controls::{MediaControls, run_main_loop};
 use crate::plex::api::SearchResults;
-use crate::plex::models::{Album, Artist, AvailableLyrics, Page, Playlist, Track, TrackLyrics};
+use crate::plex::models::{
+    Album, Artist, AvailableLyrics, Mood, Page, Playlist, Track, TrackLyrics,
+};
 use crate::plex::{PlexClient, auth};
 use browser::ListKind;
 use reporting::Report;
@@ -52,6 +55,9 @@ pub enum TrackSource {
     Album(String),
     Artist(String),
     Playlist(String),
+    Mood(String),
+    /// a shuffled mix of this artist's tracks and tracks by artists similar to it
+    ArtistRadio(String),
 }
 
 pub enum ApiRequest {
@@ -84,6 +90,7 @@ pub enum PageData {
     Albums(Page<Album>),
     Tracks(Page<Arc<Track>>),
     Playlists(Page<Playlist>),
+    Moods(Page<Mood>),
 }
 
 pub enum AppEvent {
@@ -134,11 +141,21 @@ pub fn run(
         .clone()
         .context("no music section selected")?;
 
+    // must run before anything starts reading stdin (see `spawn_input` below)
+    let art_picker = ratatui_image::picker::Picker::from_query_stdio().unwrap_or_else(|e| {
+        warn!("cover art: terminal graphics query failed, using halfblocks: {e}");
+        ratatui_image::picker::Picker::halfblocks()
+    });
+
     let (tx, rx) = sync_channel(256);
     let (api_tx, api_rx) = sync_channel(16);
 
     let cache = config::dirs()?.cache_dir().join("stream");
-    let player_tx = player::spawn(
+    let player::PlayerHandle {
+        cmd: player_tx,
+        viz,
+        viz_rate,
+    } = player::spawn(
         client.clone(),
         cache,
         saved.volume,
@@ -164,6 +181,9 @@ pub fn run(
         player_tx,
         saved.volume,
         saved.queue.take(),
+        art_picker,
+        viz,
+        viz_rate,
         #[cfg(feature = "cast")]
         cast,
         #[cfg(feature = "cast")]
@@ -460,7 +480,7 @@ impl ApiContext {
             },
             ApiRequest::Tracks { source, mode } => AppEvent::Tracks {
                 mode,
-                result: self.call(|| fetch_tracks(c, &source)).map_err(err),
+                result: self.call(|| fetch_tracks(c, section, &source)).map_err(err),
             },
             ApiRequest::Cover { thumb } => AppEvent::Cover {
                 result: self.call(|| fetch_cover(c, &thumb)).map_err(err),
@@ -525,12 +545,21 @@ fn fetch_page(c: &PlexClient, section: &str, kind: &ListKind, start: u32) -> Res
         ListKind::ArtistAlbums(rk) => PageData::Albums(c.artist_albums(section, rk, start)?),
         ListKind::AlbumTracks(rk) => PageData::Tracks(c.album_tracks(rk, start)?),
         ListKind::PlaylistTracks(rk) => PageData::Tracks(c.playlist_tracks(rk, start)?),
+        ListKind::Moods => {
+            let items = c.moods(section)?;
+            PageData::Moods(Page {
+                total: items.len() as u32,
+                items,
+            })
+        }
+        ListKind::MoodTracks(mood) => PageData::Tracks(c.mood_tracks(section, mood, start)?),
         ListKind::Search | ListKind::Queue => anyhow::bail!("{kind:?} is not paginated"),
     })
 }
 
-/// longest side of the stored cover; the player pixelates it down to the cells it has
-const COVER_SIZE: u32 = 128;
+/// longest side of the stored cover; terminals with a real graphics protocol
+/// (sixel/kitty/iTerm2) render this at close to full detail, not just cell-grid blocks
+const COVER_SIZE: u32 = 480;
 
 fn fetch_cover(c: &PlexClient, thumb: &str) -> Result<RgbImage> {
     let size = COVER_SIZE.to_string();
@@ -540,7 +569,51 @@ fn fetch_cover(c: &PlexClient, thumb: &str) -> Result<RgbImage> {
     Ok(img.thumbnail(COVER_SIZE, COVER_SIZE).to_rgb8())
 }
 
-fn fetch_tracks(c: &PlexClient, source: &TrackSource) -> Result<Vec<Arc<Track>>> {
+const RADIO_SEED_TRACKS: usize = 10;
+const RADIO_SIMILAR_ARTISTS: u32 = 6;
+const RADIO_TRACKS_PER_SIMILAR: usize = 6;
+
+/// shuffles `items` in place with a time-seeded xorshift, good enough for mixing a
+/// radio queue (not a security- or statistics-sensitive use)
+fn shuffle<T>(items: &mut [T]) {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let mut seed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(1, |d| d.as_nanos() as u64)
+        | 1;
+    let mut rand = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for i in (1..items.len()).rev() {
+        items.swap(i, (rand() % (i as u64 + 1)) as usize);
+    }
+}
+
+/// a shuffled mix of `artist`'s own tracks and tracks by artists similar to it
+fn fetch_artist_radio(c: &PlexClient, artist: &str) -> Result<Vec<Arc<Track>>> {
+    let mut pool = c.artist_tracks(artist, 0)?.items;
+    shuffle(&mut pool);
+    pool.truncate(RADIO_SEED_TRACKS);
+
+    for similar in c.similar_artists(artist, RADIO_SIMILAR_ARTISTS)? {
+        if let Ok(page) = c.artist_tracks(&similar.rating_key, 0) {
+            let mut tracks = page.items;
+            shuffle(&mut tracks);
+            tracks.truncate(RADIO_TRACKS_PER_SIMILAR);
+            pool.extend(tracks);
+        }
+    }
+    shuffle(&mut pool);
+    Ok(pool)
+}
+
+fn fetch_tracks(c: &PlexClient, section: &str, source: &TrackSource) -> Result<Vec<Arc<Track>>> {
+    if let TrackSource::ArtistRadio(artist) = source {
+        return fetch_artist_radio(c, artist);
+    }
     let mut out = Vec::new();
     loop {
         let start = out.len() as u32;
@@ -548,6 +621,8 @@ fn fetch_tracks(c: &PlexClient, source: &TrackSource) -> Result<Vec<Arc<Track>>>
             TrackSource::Album(rk) => c.album_tracks(rk, start)?,
             TrackSource::Artist(rk) => c.artist_tracks(rk, start)?,
             TrackSource::Playlist(rk) => c.playlist_tracks(rk, start)?,
+            TrackSource::Mood(mood) => c.mood_tracks(section, mood, start)?,
+            TrackSource::ArtistRadio(_) => unreachable!("handled above"),
         };
         let done = page.items.is_empty();
         out.extend(page.items);

@@ -1,7 +1,5 @@
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::browser::Section;
-
 /// ALL app actions. These are divided into
 /// sub-categories in their respective *_KEYS
 /// lists further down.
@@ -18,7 +16,6 @@ pub enum Action {
     PlayShuffle,
     Back,
     ToggleFocus,
-    Jump(Section),
     Search,
     PlayPause,
     Next,
@@ -41,6 +38,9 @@ pub enum Action {
     SearchSubmit,
     SearchCancel,
     ToggleLyrics,
+    ToggleVisualizer,
+    /// a shuffled mix of the selected (or currently playing) artist and similar artists
+    Radio,
     #[cfg(feature = "cast")]
     Cast,
 }
@@ -55,6 +55,7 @@ pub const GLOBAL_PLAYER_KEYS: &[Action] = &[
     Action::VolumeDown,
     Action::Shuffle,
     Action::Repeat,
+    Action::Radio,
     Action::Help,
     Action::Quit,
     Action::TogglePlayer,
@@ -72,11 +73,6 @@ pub const NAV_KEYS: &[Action] = &[
     Action::Open,
     Action::Back,
     Action::ToggleFocus,
-    Action::Jump(Section::Artists),
-    Action::Jump(Section::Albums),
-    Action::Jump(Section::Playlists),
-    Action::Jump(Section::Search),
-    Action::Jump(Section::Queue),
     Action::Search,
 ];
 
@@ -85,6 +81,7 @@ pub const LIST_KEYS: &[Action] = &[
     Action::PlayShuffle,
     Action::Append,
     Action::PlayNext,
+    Action::Radio,
 ];
 
 pub const QUEUE_KEYS: &[Action] = &[
@@ -94,7 +91,12 @@ pub const QUEUE_KEYS: &[Action] = &[
     Action::MoveUp,
 ];
 
-pub const MAXIMIZED_PLAYER_KEYS: &[Action] = &[Action::Up, Action::Down, Action::ToggleLyrics];
+pub const MAXIMIZED_PLAYER_KEYS: &[Action] = &[
+    Action::Up,
+    Action::Down,
+    Action::ToggleLyrics,
+    Action::ToggleVisualizer,
+];
 
 pub const SEARCH_INPUT_KEYS: &[Action] = &[Action::SearchSubmit, Action::SearchCancel];
 
@@ -126,7 +128,6 @@ impl Action {
             Action::Open => "open",
             Action::Back => "back",
             Action::ToggleFocus => "toggle sidebar / list",
-            Action::Jump(_) => "jump to section",
             Action::Search => "search",
             Action::PlayPause => "play / pause",
             Action::Next => "next track",
@@ -151,6 +152,8 @@ impl Action {
             Action::SearchSubmit => "search",
             Action::SearchCancel => "cancel",
             Action::ToggleLyrics => "show/hide lyrics",
+            Action::ToggleVisualizer => "show/hide visualizer",
+            Action::Radio => "start radio (similar artists)",
             #[cfg(feature = "cast")]
             Action::Cast => "cast to a device",
         }
@@ -223,11 +226,6 @@ pub const BINDINGS: &[Binding] = &[
         ],
     ),
     bind(Action::ToggleFocus, &[code(KeyCode::Tab)]),
-    bind(Action::Jump(Section::Artists), &[key('1')]),
-    bind(Action::Jump(Section::Albums), &[key('2')]),
-    bind(Action::Jump(Section::Playlists), &[key('3')]),
-    bind(Action::Jump(Section::Search), &[key('4')]),
-    bind(Action::Jump(Section::Queue), &[key('5')]),
     in_help_bar(bind(Action::Search, &[key('/')])),
     bind(Action::PlayPause, &[key(' ')]),
     bind(Action::Next, &[key('>')]),
@@ -238,6 +236,7 @@ pub const BINDINGS: &[Binding] = &[
     bind(Action::VolumeDown, &[key('-')]),
     bind(Action::Shuffle, &[key('s')]),
     bind(Action::Repeat, &[key('r')]),
+    in_help_bar(bind(Action::Radio, &[key('R')])),
     in_help_bar(bind(Action::Append, &[key('a')])),
     in_help_bar(bind(Action::PlayNext, &[key('n')])),
     in_help_bar(bind(Action::Remove, &[key('d')])),
@@ -252,6 +251,7 @@ pub const BINDINGS: &[Binding] = &[
     in_help_bar(bind(Action::SearchCancel, &[code(KeyCode::Esc)])),
     bind(Action::TogglePlayer, &[key('m')]),
     bind(Action::ToggleLyrics, &[key('L')]),
+    bind(Action::ToggleVisualizer, &[key('v')]),
     #[cfg(feature = "cast")]
     bind(Action::Cast, &[key('c')]),
 ];

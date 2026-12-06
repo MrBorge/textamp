@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -18,12 +18,52 @@ struct Shared {
     failed: AtomicBool,
 }
 
+/// mono samples the visualizer reads, roughly 20ms at 48kHz
+pub const VIZ_SAMPLES: usize = 1024;
+
+pub type VizHandle = Arc<Mutex<VizBuffer>>;
+
+/// the last `VIZ_SAMPLES` samples written to the device, post-volume, as a ring buffer;
+/// written from the realtime audio callback with `try_lock` so a contended visualizer
+/// read never stalls playback
+pub struct VizBuffer {
+    samples: [f32; VIZ_SAMPLES],
+    /// index of the oldest sample (about to be overwritten next)
+    pos: usize,
+}
+
+impl Default for VizBuffer {
+    fn default() -> Self {
+        Self {
+            samples: [0.0; VIZ_SAMPLES],
+            pos: 0,
+        }
+    }
+}
+
+impl VizBuffer {
+    fn push(&mut self, sample: f32) {
+        self.samples[self.pos] = sample;
+        self.pos = (self.pos + 1) % VIZ_SAMPLES;
+    }
+
+    /// the buffered samples, oldest first
+    pub fn snapshot(&self) -> [f32; VIZ_SAMPLES] {
+        let mut out = [0.0; VIZ_SAMPLES];
+        let (older, newer) = (&self.samples[self.pos..], &self.samples[..self.pos]);
+        out[..older.len()].copy_from_slice(older);
+        out[older.len()..].copy_from_slice(newer);
+        out
+    }
+}
+
 /// The device stream plus the producer
 /// side of its ~0.5 s stereo ring buffer
 pub struct Output {
     stream: Stream,
     producer: Producer<f32>,
     shared: Arc<Shared>,
+    viz: VizHandle,
     pub rate: u32,
     capacity: usize,
     running: bool,
@@ -40,13 +80,14 @@ impl Output {
         let capacity = rate as usize;
         let (producer, consumer) = RingBuffer::new(capacity);
         let shared = Arc::new(Shared::default());
+        let viz = VizHandle::default();
         let format = config.sample_format();
         let config: StreamConfig = config.into();
         let stream = match format {
-            SampleFormat::F32 => build::<f32>(&device, &config, consumer, &shared),
-            SampleFormat::I16 => build::<i16>(&device, &config, consumer, &shared),
-            SampleFormat::I32 => build::<i32>(&device, &config, consumer, &shared),
-            SampleFormat::U16 => build::<u16>(&device, &config, consumer, &shared),
+            SampleFormat::F32 => build::<f32>(&device, &config, consumer, &shared, &viz),
+            SampleFormat::I16 => build::<i16>(&device, &config, consumer, &shared, &viz),
+            SampleFormat::I32 => build::<i32>(&device, &config, consumer, &shared, &viz),
+            SampleFormat::U16 => build::<u16>(&device, &config, consumer, &shared, &viz),
             f => bail!("unsupported device sample format {f}"),
         }?;
         stream.play()?;
@@ -54,6 +95,7 @@ impl Output {
             stream,
             producer,
             shared,
+            viz,
             rate,
             capacity,
             running: true,
@@ -66,6 +108,11 @@ impl Output {
         self.shared
             .gain
             .store(perceptual_gain(v).to_bits(), Relaxed);
+    }
+
+    /// handle the visualizer can read the latest output samples from
+    pub fn viz(&self) -> VizHandle {
+        self.viz.clone()
     }
 
     pub fn set_paused(&self, paused: bool) {
@@ -139,6 +186,7 @@ fn build<T>(
     config: &StreamConfig,
     mut consumer: Consumer<f32>,
     shared: &Arc<Shared>,
+    viz: &VizHandle,
 ) -> Result<Stream>
 where
     T: SizedSample + FromSample<f32>,
@@ -146,6 +194,7 @@ where
     let channels = config.channels as usize;
     let sh = shared.clone();
     let failed = shared.clone();
+    let viz = viz.clone();
     let stream = device.build_output_stream(
         *config,
         move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
@@ -159,14 +208,21 @@ where
             if !sh.paused.load(Relaxed) {
                 let gain = f32::from_bits(sh.gain.load(Relaxed));
                 let frames = (consumer.slots() / 2).min(data.len() / channels);
+                // held for the whole callback: cheaper than one try_lock per frame,
+                // and never blocks the realtime thread if the UI is mid-snapshot
+                let mut viz_buf = viz.try_lock().ok();
                 if let Ok(chunk) = consumer.read_chunk(frames * 2) {
                     let (a, b) = chunk.as_slices();
                     let mut src = a.iter().chain(b);
                     for frame in data.chunks_exact_mut(channels).take(frames) {
                         let l = src.next().copied().unwrap_or(0.0) * gain;
                         let r = src.next().copied().unwrap_or(0.0) * gain;
+                        let mono = (l + r) * 0.5;
+                        if let Some(vb) = viz_buf.as_deref_mut() {
+                            vb.push(mono);
+                        }
                         if channels == 1 {
-                            frame[0] = T::from_sample((l + r) * 0.5);
+                            frame[0] = T::from_sample(mono);
                         } else {
                             frame[0] = T::from_sample(l);
                             frame[1] = T::from_sample(r);

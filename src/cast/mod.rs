@@ -29,7 +29,7 @@ pub fn connect(
 ) -> Result<(SyncSender<PlayerCmd>, impl FnOnce())> {
     let server = plex.base();
     if loopback(&server) {
-        bail!("rexamp reaches plex at {server}, which the device can't");
+        bail!("textamp reaches plex at {server}, which the device can't");
     }
     let token = plex
         .transient_token()

@@ -3,7 +3,7 @@ use std::sync::mpsc::SyncSender;
 
 use super::{ApiRequest, PageData};
 use crate::plex::api::SearchResults;
-use crate::plex::models::{Album, Artist, Playlist, Track};
+use crate::plex::models::{Album, Artist, Mood, Playlist, Track};
 
 const PREFETCH_MARGIN: usize = 50;
 
@@ -12,15 +12,17 @@ pub enum Section {
     Artists,
     Albums,
     Playlists,
+    Moods,
     Search,
     Queue,
 }
 
 impl Section {
-    pub const ALL: [Section; 5] = [
+    pub const ALL: [Section; 6] = [
         Section::Artists,
         Section::Albums,
         Section::Playlists,
+        Section::Moods,
         Section::Search,
         Section::Queue,
     ];
@@ -30,6 +32,7 @@ impl Section {
             Section::Artists => "Artists",
             Section::Albums => "Albums",
             Section::Playlists => "Playlists",
+            Section::Moods => "Moods",
             Section::Search => "Search",
             Section::Queue => "Queue",
         }
@@ -40,6 +43,7 @@ impl Section {
             Section::Artists => ListKind::Artists,
             Section::Albums => ListKind::Albums,
             Section::Playlists => ListKind::Playlists,
+            Section::Moods => ListKind::Moods,
             Section::Search => ListKind::Search,
             Section::Queue => ListKind::Queue,
         }
@@ -51,9 +55,11 @@ pub enum ListKind {
     Artists,
     Albums,
     Playlists,
+    Moods,
     ArtistAlbums(String),
     AlbumTracks(String),
     PlaylistTracks(String),
+    MoodTracks(String),
     Search,
     Queue,
 }
@@ -63,6 +69,7 @@ pub enum Items {
     Albums(Vec<Album>),
     Tracks(Vec<Arc<Track>>),
     Playlists(Vec<Playlist>),
+    Moods(Vec<Mood>),
     Search(Vec<SearchItem>),
 }
 
@@ -80,6 +87,7 @@ impl Items {
             Items::Albums(v) => v.len(),
             Items::Tracks(v) => v.len(),
             Items::Playlists(v) => v.len(),
+            Items::Moods(v) => v.len(),
             Items::Search(v) => v.len(),
         }
     }
@@ -89,6 +97,7 @@ pub enum Selected<'a> {
     Artist(&'a Artist),
     Album(&'a Album),
     Playlist(&'a Playlist),
+    Mood(&'a Mood),
     /// a track and the track list it sits in, `None` for a search result
     Track(&'a Arc<Track>, Option<&'a [Arc<Track>]>),
 }
@@ -119,6 +128,7 @@ impl View {
             Items::Artists(a) => Selected::Artist(a.get(i)?),
             Items::Albums(a) => Selected::Album(a.get(i)?),
             Items::Playlists(p) => Selected::Playlist(p.get(i)?),
+            Items::Moods(m) => Selected::Mood(m.get(i)?),
             Items::Tracks(t) => Selected::Track(t.get(i)?, Some(t)),
             Items::Search(items) => match items.get(i)? {
                 SearchItem::Header(_) => return None,
@@ -166,9 +176,11 @@ impl Browser {
             ListKind::Artists => Items::Artists(Vec::new()),
             ListKind::Albums | ListKind::ArtistAlbums(_) => Items::Albums(Vec::new()),
             ListKind::Playlists => Items::Playlists(Vec::new()),
-            ListKind::AlbumTracks(_) | ListKind::PlaylistTracks(_) | ListKind::Queue => {
-                Items::Tracks(Vec::new())
-            }
+            ListKind::Moods => Items::Moods(Vec::new()),
+            ListKind::AlbumTracks(_)
+            | ListKind::PlaylistTracks(_)
+            | ListKind::MoodTracks(_)
+            | ListKind::Queue => Items::Tracks(Vec::new()),
             ListKind::Search => Items::Search(Vec::new()),
         };
         View {
@@ -267,6 +279,10 @@ impl Browser {
                 dst.extend(p.items);
             }
             (Items::Playlists(dst), PageData::Playlists(p)) => {
+                v.total = Some(p.total);
+                dst.extend(p.items);
+            }
+            (Items::Moods(dst), PageData::Moods(p)) => {
                 v.total = Some(p.total);
                 dst.extend(p.items);
             }

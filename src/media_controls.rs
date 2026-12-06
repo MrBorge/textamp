@@ -40,8 +40,8 @@ impl MediaControls {
     /// registers on the session bus; returns `None` (after logging once) when D-Bus isn't usable
     pub fn start(tx: SyncSender<AppEvent>) -> Option<Self> {
         let config = PlatformConfig {
-            dbus_name: "rexamp",
-            display_name: "rexamp",
+            dbus_name: "textamp",
+            display_name: "textamp",
             hwnd: None,
         };
         let mut controls = match souvlaki::MediaControls::new(config) {

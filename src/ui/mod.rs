@@ -1,7 +1,7 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
@@ -13,15 +13,22 @@ use crate::app::state::{AppState, Focus, Modal, Screen};
 use crate::plex::models::{Album, Artist, Track};
 use crate::ui::help_bar::draw_help_bar;
 use crate::ui::player::{draw_maximized_player, draw_minimized_player};
-use crate::ui::string_formatting::{fit, fmt_ms, truncate_left};
+use crate::ui::string_formatting::{fit, fmt_ms, truncate, truncate_left};
+use crate::ui::theme::THEME;
 
 mod help_bar;
 mod player;
 mod string_formatting;
+pub(crate) mod theme;
 
 const SIDEBAR_WIDTH: u16 = 19;
 
 pub fn draw(f: &mut Frame, s: &mut AppState) {
+    f.render_widget(
+        Block::new().style(Style::new().bg(THEME.bg).fg(THEME.fg)),
+        f.area(),
+    );
+
     let [main, help_bar] =
         Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(f.area());
 
@@ -32,7 +39,7 @@ pub fn draw(f: &mut Frame, s: &mut AppState) {
 
     draw_help_bar(f, s, help_bar);
     if matches!(s.modal, Some(Modal::Help)) {
-        draw_help(f);
+        draw_help(f, s.accent);
     }
     #[cfg(feature = "cast")]
     if let Some(Modal::Cast(p)) = &s.modal {
@@ -59,16 +66,21 @@ fn draw_cast(f: &mut Frame, p: &crate::app::cast::Picker, accent: Color) {
             .map(|(i, d)| row(i + 1, format!("{}  {}", d.name, d.ip))),
     );
     match &p.search {
-        Search::Running => lines.push(Line::raw("looking for devices…")),
-        Search::Failed(e) => lines.push(Line::styled(e.as_str(), Style::new().fg(Color::Red))),
-        Search::Done if p.devices.is_empty() => lines.push(Line::raw("no cast devices found")),
+        Search::Running => lines.push(Line::styled("looking for devices…", THEME.fg_dim)),
+        Search::Failed(e) => lines.push(Line::styled(e.as_str(), THEME.error)),
+        Search::Done if p.devices.is_empty() => {
+            lines.push(Line::styled("no cast devices found", THEME.fg_dim));
+        }
         Search::Done => {}
     }
     let popup = f.area().centered(
         Constraint::Length(50),
         Constraint::Length(lines.len() as u16 + 2),
     );
-    let block = Block::bordered().title(" Cast to — Esc to close ");
+    let block = Block::bordered()
+        .title(" Cast to — Esc to close ")
+        .style(Style::new().bg(THEME.bg).fg(THEME.fg))
+        .border_style(Style::new().fg(accent));
     let inner = block.inner(popup);
     f.render_widget(Clear, popup);
     f.render_widget(block, popup);
@@ -87,10 +99,9 @@ fn draw_minimized_player_layout(f: &mut Frame, s: &mut AppState, area: Rect) {
 
 fn selected_style(focused: bool, accent: Color) -> Style {
     if focused {
-        // reversed rather than a fixed foreground so text stays readable whatever the accent
-        Style::new().fg(accent).add_modifier(Modifier::REVERSED)
+        Style::new().fg(accent).bg(THEME.selection_bg).bold()
     } else {
-        Style::new().add_modifier(Modifier::BOLD)
+        Style::new().fg(THEME.fg).bold()
     }
 }
 
@@ -98,14 +109,14 @@ fn border_style(focused: bool, accent: Color) -> Style {
     if focused {
         Style::new().fg(accent)
     } else {
-        Style::new()
+        Style::new().fg(THEME.border)
     }
 }
 
 fn draw_sidebar(f: &mut Frame, s: &AppState, area: Rect) {
     let focused = s.screen == Screen::Browse(Focus::Sidebar);
     let block = Block::bordered()
-        .title(" Library ")
+        .title(Line::styled(" Library ", Style::new().fg(THEME.fg).bold()))
         .border_style(border_style(focused, s.accent));
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -164,8 +175,11 @@ fn draw_list(f: &mut Frame, s: &mut AppState, area: Rect) {
         (None, false) => String::new(),
     };
     let block = Block::bordered()
-        .title(format!(" {crumb} "))
-        .title_top(Line::raw(count).right_aligned())
+        .title(Line::styled(
+            format!(" {crumb} "),
+            Style::new().fg(THEME.fg).bold(),
+        ))
+        .title_top(Line::styled(count, THEME.fg_dim).right_aligned())
         .border_style(border_style(focused, s.accent));
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -189,7 +203,8 @@ fn draw_list(f: &mut Frame, s: &mut AppState, area: Rect) {
                 _ => "nothing here",
             }
         };
-        f.render_widget(Paragraph::new(format!("  {hint}")), inner);
+        let hint = Line::styled(format!("  {hint}"), Style::new().fg(THEME.fg_dim));
+        f.render_widget(Paragraph::new(hint), inner);
         return;
     }
 
@@ -201,6 +216,9 @@ fn draw_list(f: &mut Frame, s: &mut AppState, area: Rect) {
     let end = (v.offset + height).min(len);
     let multi_disc = matches!(v.kind, ListKind::AlbumTracks(_))
         && matches!(&v.items, Items::Tracks(ts) if ts.iter().any(|t| t.disc > Some(1)));
+    // hybrid line numbers (vim's `number` + `relativenumber`): only while the list has
+    // focus, since that's the only context where a typed count actually does anything
+    let gutter_width = focused.then(|| len.to_string().len());
     let lines: Vec<Line> = (v.offset..end)
         .map(|i| {
             let is_playing = item_is_playing(v, i, &s.playback.now, &s.playback.queue);
@@ -212,17 +230,29 @@ fn draw_list(f: &mut Frame, s: &mut AppState, area: Rect) {
                     .style(Style::new().fg(s.accent).add_modifier(Modifier::BOLD));
             }
             let marker = render_line_marker(v, i, is_playing);
-            let line = Line::raw(fit(&format!("{marker}{left}"), &right, width));
+            let gutter = gutter_width.map_or(String::new(), |w| line_number(i, v.selected, w));
+            let line = Line::raw(fit(&format!("{gutter}{marker}{left}"), &right, width));
             if i == v.selected {
                 line.style(selected_style(focused, s.accent))
             } else if is_playing {
-                line.style(Style::new().fg(s.accent))
+                line.style(Style::new().fg(THEME.playing).bold())
             } else {
-                line
+                line.style(Style::new().fg(THEME.fg))
             }
         })
         .collect();
     f.render_widget(Paragraph::new(lines), inner);
+}
+
+/// the row's absolute position if it's selected, otherwise its distance from the
+/// selected row, right-aligned in `width` with a trailing space
+fn line_number(i: usize, selected: usize, width: usize) -> String {
+    let n = if i == selected {
+        i + 1
+    } else {
+        i.abs_diff(selected)
+    };
+    format!("{n:>width$} ")
 }
 
 fn render_line_marker(v: &View, i: usize, is_playing: bool) -> &'static str {
@@ -312,10 +342,11 @@ fn row(v: &View, i: usize, queue: &Queue, multi_disc: bool) -> (String, String) 
             let right = [count, dur].into_iter().flatten().collect::<Vec<_>>();
             (p.title.clone(), right.join(" · "))
         }
+        Items::Moods(m) => (m[i].title.clone(), String::new()),
     }
 }
 
-fn draw_help(f: &mut Frame) {
+fn draw_help(f: &mut Frame, accent: Color) {
     let mut groups: Vec<(&str, Vec<String>)> = Vec::new();
     for b in BINDINGS
         .iter()
@@ -341,21 +372,36 @@ fn draw_help(f: &mut Frame) {
         Constraint::Length(cols as u16 * 39 + 2),
         Constraint::Length(rows as u16 + 2),
     );
-    let block = Block::bordered().title(" Keys — ? to close ");
+    let block = Block::bordered()
+        .title(Line::styled(
+            " Keys — ? to close ",
+            Style::new().fg(THEME.fg).bold(),
+        ))
+        .style(Style::new().bg(THEME.bg).fg(THEME.fg))
+        .border_style(Style::new().fg(accent));
     let inner = block.inner(popup);
-    let entries: Vec<String> = groups
-        .iter()
-        .zip(&keys)
-        .map(|((desc, _), k)| format!("{k}{}{desc}", " ".repeat(key_width - k.width() + 2)))
-        .collect();
     let col_width = inner.width as usize / cols;
+    let desc_width = col_width.saturating_sub(key_width + 2);
+    let key_style = Style::new().fg(accent).bold();
     let lines: Vec<Line> = (0..rows)
         .map(|r| {
-            let line: String = (0..cols)
-                .filter_map(|c| entries.get(c * rows + r))
-                .map(|e| fit(e, "", col_width))
-                .collect();
-            Line::raw(line)
+            let spans = (0..cols)
+                .filter_map(|c| {
+                    let i = c * rows + r;
+                    let (desc, _) = groups.get(i)?;
+                    let k = keys.get(i)?;
+                    let pad = " ".repeat(key_width.saturating_sub(k.width()) + 2);
+                    let d = truncate(desc, desc_width);
+                    let d_pad = " ".repeat(desc_width.saturating_sub(d.width()));
+                    Some([
+                        Span::styled(k.clone(), key_style),
+                        Span::raw(pad),
+                        Span::styled(format!("{d}{d_pad}"), THEME.fg_dim),
+                    ])
+                })
+                .flatten()
+                .collect::<Vec<_>>();
+            Line::from(spans)
         })
         .collect();
     f.render_widget(Clear, popup);

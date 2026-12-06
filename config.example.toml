@@ -1,8 +1,9 @@
-# the color for focus, selection and highlights:
+# the color for focus, selection and highlights, on top of the built-in Gruvbox theme:
 # - a name ("cyan", "light-blue")
 # - a 256-color index ("208")
 # - hex ("#ff8800")
-accent_color = "cyan"
+# defaults to Gruvbox's orange, #fe8019
+accent_color = "#fe8019"
 
 # a static list of devices to offer casting to.
 # will be used in replacement of mDNS

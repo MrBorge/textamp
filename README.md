@@ -1,15 +1,13 @@
-`rexamp` is a terminal music player for the music library on your Plex Media Server, built to stay small and fast!
+`textamp` is a terminal music player for the music library on your Plex Media Server, built to stay small and fast!
+
+It's a personal fork of [rexamp](https://github.com/defaultdino/rexamp) — the `upstream` git remote still points there.
 
 <img src="./images/one.png" alt="image of player maximized"/>
 <img src="./images/two.png" alt="image of player minimized"/>
 
 ## Installation
 
-There are a few packages available of this program for various linux flavours, just select one from the releases list.
-
-If you are on macOS you can install it using homebrew: `brew install defaultdino/tap/rex`
-
-### Building from source
+This fork isn't published anywhere; build it from source.
 
 ```sh
 cargo install --path .                              # local playback only
@@ -21,17 +19,17 @@ cargo install --features cast --path .
 ## Usage
 
 ```sh
-rexamp                   # sign in on first run, then open the player
-rexamp login             # sign in again and pick a server and music library
-rexamp switch            # switch music libraries/sections
-rexamp logout            # forget the saved tokens
-rexamp --log-level debug # more detail in ~/.local/state/rexamp/rexamp.*.log
+textamp                   # sign in on first run, then open the player
+textamp login             # sign in again and pick a server and music library
+textamp switch            # switch music libraries/sections
+textamp logout            # forget the saved tokens
+textamp --log-level debug # more detail in ~/.local/state/textamp/textamp.*.log
 ```
 
 press `?` inside the player to see all keybindings
 
 ## Configuration
 
-rexamp reads its settings from `~/.config/rexamp/config.toml` (or `$XDG_CONFIG_HOME/rexamp/config.toml`). Every key is optional, and `config.example.toml` describes each one.
+textamp reads its settings from `~/.config/textamp/config.toml` (or `$XDG_CONFIG_HOME/textamp/config.toml`). Every key is optional, and `config.example.toml` describes each one.
 
-All rexamp state can be found in `~/.local/state/rexamp/state.json`.
+All textamp state can be found in `~/.local/state/textamp/state.json`.

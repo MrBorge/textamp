@@ -39,6 +39,15 @@ pub struct Page<T> {
     pub total: u32,
 }
 
+/// a mood tag Plex's audio analysis assigned to tracks, e.g. "Aggressive" or "Wistful"
+#[derive(Debug, Clone, Deserialize)]
+pub struct Mood {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub title: String,
+}
+
 #[derive(Debug)]
 pub struct Artist {
     pub rating_key: String,

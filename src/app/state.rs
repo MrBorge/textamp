@@ -4,6 +4,8 @@ use std::time::{Duration, Instant};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::style::Color;
 
+use crate::ui::theme::Theme;
+
 use super::browser::{Browser, ListKind, Selected, View};
 use super::keys::{
     self, Action, GLOBAL_PLAYER_KEYS, HELP_KEYS, LIST_KEYS, NAV_KEYS, QUEUE_KEYS, SEARCH_INPUT_KEYS,
@@ -20,6 +22,8 @@ use crate::cast::Device;
 
 const MESSAGE_TTL: Duration = Duration::from_secs(5);
 const QUIT_CONFIRM: Duration = Duration::from_secs(3);
+/// visualizer animation rate while it's on and something audible is playing
+const VISUALIZER_FRAME: Duration = Duration::from_millis(33);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
@@ -72,6 +76,9 @@ pub struct AppState {
     pub browser: Browser,
     pub playback: Playback,
     quit_armed: Option<Instant>,
+    /// a vim-style count typed before a motion, e.g. "20" before `j`; only accumulates
+    /// while a list has focus, so it never competes with the sidebar's digit jump keys
+    pub pending_count: Option<u32>,
     /// new server address found by rediscovery, saved to the state on exit
     pub server_url: Option<String>,
     /// colour for focus, selection and highlights, from `accent_color` in the config
@@ -86,12 +93,16 @@ pub struct AppState {
 }
 
 impl AppState {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         api: SyncSender<ApiRequest>,
         reports: Sender<Vec<Report>>,
         player: SyncSender<PlayerCmd>,
         volume: f32,
         saved: Option<SavedQueue>,
+        art_picker: ratatui_image::picker::Picker,
+        viz: crate::audio::output::VizHandle,
+        viz_rate: u32,
         #[cfg(feature = "cast")] cast: super::cast::CastState,
         #[cfg(feature = "cast")] static_cast_devices: Vec<Device>,
     ) -> Self {
@@ -104,10 +115,13 @@ impl AppState {
             #[cfg(feature = "cast")]
             static_cast_devices,
             backend: 0,
-            playback: Playback::new(api, reports, player, volume, saved),
+            playback: Playback::new(
+                api, reports, player, volume, saved, art_picker, viz, viz_rate,
+            ),
             quit_armed: None,
+            pending_count: None,
             server_url: None,
-            accent: Color::Cyan,
+            accent: Theme::default_accent(),
             message: None,
             quit: false,
         }
@@ -118,7 +132,7 @@ impl AppState {
         let Some(name) = name else { return };
         match name.parse() {
             Ok(c) => self.accent = c,
-            Err(_) => self.error(format!("unknown accent_color {name:?}, using cyan")),
+            Err(_) => self.error(format!("unknown accent_color {name:?}, using the default")),
         }
     }
 
@@ -133,9 +147,15 @@ impl AppState {
 
     /// how long until the transient message should disappear
     pub fn next_deadline(&self) -> Option<Duration> {
-        self.message
+        let message = self
+            .message
             .as_ref()
-            .map(|m| MESSAGE_TTL.saturating_sub(m.at.elapsed()))
+            .map(|m| MESSAGE_TTL.saturating_sub(m.at.elapsed()));
+        let visualizer = self
+            .playback
+            .visualizer_active()
+            .then_some(VISUALIZER_FRAME);
+        [message, visualizer].into_iter().flatten().min()
     }
 
     pub fn expire_message(&mut self) {
@@ -172,9 +192,29 @@ impl AppState {
 
     pub fn on_key(&mut self, k: KeyEvent) {
         if matches!(self.modal, Some(Modal::Search(_))) {
-            self.on_search_key(k);
-        } else if let Some(action) = keys::lookup(k, &self.get_supported_actions()) {
+            return self.on_search_key(k);
+        }
+        // only while a list has focus, so digits still jump sidebar sections (1-6) as
+        // before; a leading 0 is left alone (nothing is bound to it) like vim's `0` motion
+        if self.screen == Screen::Browse(Focus::List)
+            && self.modal.is_none()
+            && let KeyCode::Char(c @ '0'..='9') = k.code
+            && (c != '0' || self.pending_count.is_some())
+        {
+            let digit = u32::from(c as u8 - b'0');
+            self.pending_count = Some(
+                self.pending_count
+                    .unwrap_or(0)
+                    .saturating_mul(10)
+                    .saturating_add(digit)
+                    .min(9999),
+            );
+            return;
+        }
+        if let Some(action) = keys::lookup(k, &self.get_supported_actions()) {
             self.on_action(action);
+        } else {
+            self.pending_count = None;
         }
     }
 
@@ -192,12 +232,13 @@ impl AppState {
             return self.on_cast_key(action);
         }
 
+        let count = self.pending_count.take();
         let half = (self.browser.list_height / 2).max(1) as isize;
         match action {
-            Action::Down => self.move_by(1),
-            Action::Up => self.move_by(-1),
-            Action::Top => self.move_by(isize::MIN / 2),
-            Action::Bottom => self.move_by(isize::MAX / 2),
+            Action::Down => self.move_by(count.unwrap_or(1) as isize),
+            Action::Up => self.move_by(-(count.unwrap_or(1) as isize)),
+            Action::Top => self.jump_or(count, isize::MIN / 2),
+            Action::Bottom => self.jump_or(count, isize::MAX / 2),
             Action::HalfDown => self.move_by(half),
             Action::HalfUp => self.move_by(-half),
             Action::Open => self.open(),
@@ -209,10 +250,6 @@ impl AppState {
                         Focus::List => Focus::Sidebar,
                     };
                 }
-            }
-            Action::Jump(section) => {
-                self.browser.set_section(section);
-                self.screen = Screen::Browse(Focus::List);
             }
             Action::PlayPause => self.playback.toggle_pause(),
             Action::Next => self.playback.skip(),
@@ -254,6 +291,8 @@ impl AppState {
             // routed through on_search_key while the search modal is open, never via lookup
             Action::SearchSubmit | Action::SearchCancel => {}
             Action::ToggleLyrics => self.playback.toggle_lyrics(),
+            Action::ToggleVisualizer => self.playback.toggle_visualizer(),
+            Action::Radio => self.start_radio(),
             #[cfg(feature = "cast")]
             Action::Cast => self.open_cast_picker(),
         }
@@ -277,6 +316,20 @@ impl AppState {
                         .min(l.lines.len().saturating_sub(1));
                 }
             }
+        }
+    }
+
+    /// with a count: jumps to that absolute (1-indexed) row.
+    /// without one: falls back to `sentinel`, a `move_by` delta large enough to clamp
+    /// to the first (negative) or last (positive) row.
+    fn jump_or(&mut self, count: Option<u32>, sentinel: isize) {
+        match count {
+            Some(n) => {
+                let target = n.saturating_sub(1) as usize;
+                let current = self.browser.view().map_or(0, |v| v.selected);
+                self.move_by(target as isize - current as isize);
+            }
+            None => self.move_by(sentinel),
         }
     }
 
@@ -306,6 +359,7 @@ impl AppState {
                 ListKind::PlaylistTracks(p.rating_key.clone()),
                 p.title.clone(),
             ),
+            Some(Selected::Mood(m)) => (ListKind::MoodTracks(m.key.clone()), m.title.clone()),
             Some(Selected::Track(_, Some(list))) => {
                 return self.playback.play_tracks(list.to_vec(), v.selected);
             }
@@ -322,9 +376,33 @@ impl AppState {
             Some(Selected::Album(a)) => TrackSource::Album(a.rating_key.clone()),
             Some(Selected::Artist(a)) => TrackSource::Artist(a.rating_key.clone()),
             Some(Selected::Playlist(p)) => TrackSource::Playlist(p.rating_key.clone()),
+            Some(Selected::Mood(m)) => TrackSource::Mood(m.key.clone()),
             None => return,
         };
         self.playback.add_source(source, mode);
+    }
+
+    /// `R`: a shuffled mix of the selected (or currently playing) artist and similar artists,
+    /// replacing the queue
+    fn start_radio(&mut self) {
+        let artist = match self.browser.view().and_then(View::selected) {
+            Some(Selected::Artist(a)) => Some(a.rating_key.clone()),
+            Some(Selected::Track(t, _)) => Some(t.grandparent_rating_key.clone()),
+            _ => None,
+        }
+        .or_else(|| {
+            self.playback
+                .now
+                .track
+                .as_ref()
+                .map(|t| t.grandparent_rating_key.clone())
+        });
+        let Some(artist) = artist else {
+            self.error("radio: select an artist or track, or play something first".to_owned());
+            return;
+        };
+        self.playback
+            .add_source(TrackSource::ArtistRadio(artist), AddMode::PlayShuffled);
     }
 
     /// applies `f` to the selected queue entry; `f` returns the index to select afterwards

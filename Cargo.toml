@@ -1,23 +1,22 @@
 [package]
-name = "rexamp"
+name = "textamp"
 version = "3.3.0"
 edition = "2024"
-homepage = "https://adisveletanlic.blabb.dev/projects/rex/"
-description = "A TUI Plex media player written in Rust"
+description = "A TUI Plex media player written in Rust — a personal fork of rexamp"
 license = "MIT"
 authors = ["Adis Veletanlic <adisveletanlic@proton.me>"]
 
 [package.metadata.generate-rpm]
 assets = [
-  { source = "target/release/rexamp", dest = "/usr/bin/rexamp", mode = "755" },
-  { source = "doc/rexamp.1", dest = "/usr/share/man/man1/rexamp.1", mode = "644", doc = true },
+  { source = "target/release/textamp", dest = "/usr/bin/textamp", mode = "755" },
+  { source = "doc/textamp.1", dest = "/usr/share/man/man1/textamp.1", mode = "644", doc = true },
 ]
 
 [package.metadata.deb]
 assets = [
-  ["target/release/rexamp", "usr/bin/", "755"],
-  ["README.md", "usr/share/doc/rexamp/README", "644"],
-  ["doc/rexamp.1", "usr/share/man/man1/", "644"],
+  ["target/release/textamp", "usr/bin/", "755"],
+  ["README.md", "usr/share/doc/textamp/README", "644"],
+  ["doc/textamp.1", "usr/share/man/man1/", "644"],
 ]
 
 [dependencies]
@@ -29,6 +28,8 @@ directories = "6.0.0"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 native-tls = { version = "0.2", optional = true }
 ratatui = "0.30.2"
+ratatui-image = { version = "12.0.0", default-features = false, features = ["crossterm"] }
+realfft = "3.5.0"
 rtrb = "0.4.0"
 rubato = "5.0.1"
 serde = { version = "1.0.229", features = ["derive", "rc"] }

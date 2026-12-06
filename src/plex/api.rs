@@ -7,7 +7,8 @@ use crate::plex::models::{AvailableLyrics, RawLyricsContainer, TrackLyrics, Trac
 
 use super::PlexClient;
 use super::models::{
-    Album, Artist, Container, Directories, MetadataList, Page, Playlist, RawItem, Section, Track,
+    Album, Artist, Container, Directories, MetadataList, Mood, Page, Playlist, RawItem, Section,
+    Track,
 };
 
 pub const PAGE_SIZE: u32 = 200;
@@ -86,6 +87,26 @@ impl PlexClient {
 
     pub fn playlists(&self, start: u32) -> Result<Page<Playlist>> {
         self.page("/playlists", &[("playlistType", "audio")], start, PAGE_SIZE)
+    }
+
+    /// every mood tag Plex's audio analysis has assigned to tracks in `section`
+    pub fn moods(&self, section: &str) -> Result<Vec<Mood>> {
+        let path = format!("/library/sections/{section}/mood");
+        let c: Container<Directories<Mood>> = self.get(&path, &[("type", TYPE_TRACK)])?;
+        Ok(c.mc.items)
+    }
+
+    pub fn mood_tracks(&self, section: &str, mood: &str, start: u32) -> Result<Page<Arc<Track>>> {
+        let path = format!("/library/sections/{section}/all");
+        let query = [("type", TYPE_TRACK), ("mood", mood)];
+        self.page(&path, &query, start, PAGE_SIZE)
+    }
+
+    /// artists Plex's sonic analysis considers similar to `artist`; empty if the server
+    /// hasn't computed any (small libraries, or sonic analysis never ran)
+    pub fn similar_artists(&self, artist: &str, limit: u32) -> Result<Vec<Artist>> {
+        let path = format!("/library/metadata/{artist}/similar");
+        Ok(self.page::<Artist>(&path, &[], 0, limit)?.items)
     }
 
     pub fn playlist_tracks(&self, playlist: &str, start: u32) -> Result<Page<Arc<Track>>> {

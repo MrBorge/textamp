@@ -1,35 +1,35 @@
-.TH REXAMP 1 2026-10-21 "rexamp 3.0.0" "User Commands"
+.TH TEXTAMP 1 2026-12-06 "textamp 3.3.0" "User Commands"
 .SH NAME
-rexamp \- terminal music player for Plex Media Server
+textamp \- terminal music player for Plex Media Server
 .SH SYNOPSIS
-.B rexamp
+.B textamp
 .RB [ \-\-log\-level
 .IR level ]
 .br
-.B rexamp login
+.B textamp login
 .br
-.B rexamp logout
+.B textamp logout
 .br
-.B rexamp switch
+.B textamp switch
 .RI [ library ]
 .br
-.B rexamp
+.B textamp
 .BR \-\-version " | " \-\-help
 .SH DESCRIPTION
-.B rexamp
+.B textamp
 plays the music library on your Plex Media Server from the terminal.
 Run without a subcommand, it opens the player.
 On first run it signs in to Plex and asks which server and music library to use.
 .PP
 The queue and volume are saved between sessions.
 When D\-Bus (Linux) or Control Center (macOS) is available,
-.B rexamp
+.B textamp
 also responds to media keys and system media controls.
 .SH COMMANDS
 .TP
 .B login
 Sign in to Plex and choose a server and music library.
-.B rexamp
+.B textamp
 prints a URL; open it in a browser and sign in.
 It waits up to five minutes for the sign\-in to finish.
 Signing in forgets the previously chosen server and library.
@@ -70,7 +70,7 @@ Press
 for the full list of keybindings.
 .PP
 The sections are
-.BR Artists ", " Albums ", " Playlists ", " Search " and " Queue .
+.BR Artists ", " Albums ", " Playlists ", " Moods ", " Search " and " Queue .
 .SH KEYS
 .SS Navigation
 .TP 18
@@ -100,9 +100,6 @@ Go back.
 .TP
 .B Tab
 Toggle focus between sidebar and list.
-.TP
-.BR 1 \(en 5
-Jump to Artists, Albums, Playlists, Search or Queue.
 .TP
 .B /
 Search.
@@ -192,11 +189,11 @@ Devices are found with mDNS, unless
 .B static_cast_devices
 is set in the configuration file, in which case only those devices are offered.
 .SH CONFIGURATION
-.B rexamp
+.B textamp
 reads
-.IR $XDG_CONFIG_HOME/rexamp/config.toml ,
+.IR $XDG_CONFIG_HOME/textamp/config.toml ,
 by default
-.IR ~/.config/rexamp/config.toml .
+.IR ~/.config/textamp/config.toml .
 The file and every key in it are optional.
 .TP
 .B accent_color
@@ -209,8 +206,8 @@ a 256\-color index such as
 .BR 208 ,
 or a hex color such as
 .BR #ff8800 .
-Defaults to
-.BR cyan .
+Defaults to the Gruvbox theme's orange,
+.BR #fe8019 .
 .TP
 .B static_cast_devices
 An array of tables with
@@ -224,7 +221,7 @@ Example:
 .PP
 .RS
 .nf
-accent_color = "cyan"
+accent_color = "#fe8019"
 
 [[static_cast_devices]]
 name = "Living Room TV"
@@ -233,45 +230,47 @@ ip = "192.168.1.20"
 .RE
 .SH FILES
 .TP
-.I ~/.config/rexamp/config.toml
+.I ~/.config/textamp/config.toml
 Configuration, see
 .BR CONFIGURATION .
 .TP
-.I ~/.local/state/rexamp/state.json
+.I ~/.local/state/textamp/state.json
 Saved state: Plex tokens, chosen server and library, volume and queue.
 Written with mode 0600.
 Versions 1.5 and earlier kept the login and server keys in
 .IR config.toml ;
-.B rexamp
+.B textamp
 copies them here on first start, after which they can be removed from
 .IR config.toml .
 .TP
-.I ~/.local/state/rexamp/rexamp.YYYY\-MM\-DD.log
+.I ~/.local/state/textamp/textamp.YYYY\-MM\-DD.log
 Log files, rotated daily; the last three are kept.
 .PP
 On macOS these files live in
-.IR ~/Library/Application\ Support/rexamp/ .
+.IR ~/Library/Application\ Support/textamp/ .
 .SH EXIT STATUS
 0 on success, non\-zero on error.
 .SH EXAMPLES
 Sign in and open the player:
 .PP
 .RS
-.B rexamp
+.B textamp
 .RE
 .PP
 Use the second music library without being asked:
 .PP
 .RS
-.B rexamp switch 2
+.B textamp switch 2
 .RE
 .PP
 Run with verbose logging:
 .PP
 .RS
-.B rexamp \-\-log\-level debug
+.B textamp \-\-log\-level debug
 .RE
 .SH AUTHOR
-Adis Veletanlic <adisveletanlic@proton.me>
+textamp is a personal fork of
+.B rexamp
+by Adis Veletanlic <adisveletanlic@proton.me>.
 .SH SEE ALSO
-https://adisveletanlic.blabb.dev/projects/rex/
+https://github.com/defaultdino/rexamp

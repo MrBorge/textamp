@@ -30,7 +30,7 @@ fn device_name() -> &'static str {
     NAME.get_or_init(|| {
         std::fs::read_to_string("/proc/sys/kernel/hostname")
             .map(|h| h.trim().to_owned())
-            .unwrap_or_else(|_| "rexamp".into())
+            .unwrap_or_else(|_| "textamp".into())
     })
 }
 
@@ -70,7 +70,7 @@ impl PlexClient {
     fn headers<B>(&self, mut r: RequestBuilder<B>, query: &[(&str, &str)]) -> RequestBuilder<B> {
         r = r
             .header("Accept", "application/json")
-            .header("X-Plex-Product", "rexamp")
+            .header("X-Plex-Product", "textamp")
             .header("X-Plex-Version", env!("CARGO_PKG_VERSION"))
             .header("X-Plex-Client-Identifier", &self.client_id)
             .header("X-Plex-Platform", "Linux")
@@ -212,7 +212,7 @@ fn describe(e: ureq::Error, what: &str) -> anyhow::Error {
     match e {
         ureq::Error::StatusCode(401) => {
             anyhow!(
-                "the server rejected the saved token (401); run `rexamp login` to sign in again"
+                "the server rejected the saved token (401); run `textamp login` to sign in again"
             )
         }
         e => anyhow::Error::new(e).context(what.to_owned()),

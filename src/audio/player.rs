@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use tracing::{debug, warn};
 
 use super::decoder::Decoder;
-use super::output::Output;
+use super::output::{Output, VizHandle};
 use super::resample::Resampler;
 use super::source::CachedHttpSource;
 use crate::backend::{Events, PlayerCmd, PlayerEvent};
@@ -24,12 +24,20 @@ const IDLE_POLL: Duration = Duration::from_millis(20);
 const FILL_BUDGET: Duration = Duration::from_millis(50);
 const DECODE_AHEAD_PACKETS: usize = 32;
 
+/// handed back from [`spawn`]: where to send commands, and where the visualizer
+/// reads the output samples (and their rate) from
+pub struct PlayerHandle {
+    pub cmd: SyncSender<PlayerCmd>,
+    pub viz: VizHandle,
+    pub viz_rate: u32,
+}
+
 pub fn spawn(
     client: Arc<PlexClient>,
     cache_dir: PathBuf,
     volume: f32,
     events: Events,
-) -> Result<SyncSender<PlayerCmd>> {
+) -> Result<PlayerHandle> {
     let (cmd_tx, cmd_rx) = sync_channel(32);
     let (ready_tx, ready_rx) = channel();
     let _ = std::fs::remove_dir_all(&cache_dir);
@@ -43,7 +51,7 @@ pub fn spawn(
                     return;
                 }
             };
-            let _ = ready_tx.send(Ok(()));
+            let _ = ready_tx.send(Ok((out.viz(), out.rate)));
             Player {
                 out,
                 client,
@@ -66,8 +74,12 @@ pub fn spawn(
             }
             .run(cmd_rx);
         })?;
-    ready_rx.recv().context("player thread died")??;
-    Ok(cmd_tx)
+    let (viz, viz_rate) = ready_rx.recv().context("player thread died")??;
+    Ok(PlayerHandle {
+        cmd: cmd_tx,
+        viz,
+        viz_rate,
+    })
 }
 
 enum Chunk {

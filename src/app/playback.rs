@@ -2,7 +2,12 @@ use std::sync::Arc;
 use std::sync::mpsc::{Sender, SyncSender, TrySendError};
 use std::time::Instant;
 
-use image::RgbImage;
+use image::imageops::{self, FilterType};
+use image::{DynamicImage, RgbImage};
+use ratatui::layout::Size;
+use ratatui_image::Resize;
+use ratatui_image::picker::Picker as ArtPicker;
+use ratatui_image::protocol::Protocol;
 use souvlaki::{MediaControlEvent, SeekDirection};
 use tracing::warn;
 
@@ -10,8 +15,10 @@ use super::now_playing::NowPlaying;
 use super::queue::{Queue, SavedQueue};
 use super::reporting::{Report, Reporter};
 use super::state::Message;
+use super::visualizer::Visualizer;
 use super::{AddMode, ApiRequest, TrackSource};
 use crate::app::lyrics::Lyrics;
+use crate::audio::output::VizHandle;
 use crate::backend::{DeviceVolume, PlayerCmd, PlayerEvent};
 use crate::plex::models::{AvailableLyrics, Track, TrackLyrics};
 
@@ -24,6 +31,9 @@ const VOLUME_STEP: f32 = 0.05;
 pub struct Cover {
     pub thumb: String,
     pub art: Option<RgbImage>,
+    /// the art encoded for the terminal's graphics protocol, cached for `protocol_cells`
+    protocol: Option<Protocol>,
+    protocol_cells: Option<(u16, u16)>,
 }
 
 /// the queue, what is playing, and the player thread that plays it
@@ -50,20 +60,31 @@ pub struct Playback {
     pub lyrics_offset: usize,
     /// off: lyrics are never requested, stored or drawn
     pub lyrics_enabled: bool,
+    art_picker: ArtPicker,
+    pub visualizer: Visualizer,
+    /// off: the visualizer is never updated or drawn
+    pub visualizer_enabled: bool,
 }
 
 impl Playback {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         api: SyncSender<ApiRequest>,
         reports: Sender<Vec<Report>>,
         player: SyncSender<PlayerCmd>,
         volume: f32,
         saved: Option<SavedQueue>,
+        art_picker: ArtPicker,
+        viz: VizHandle,
+        viz_rate: u32,
     ) -> Self {
         let mut playback = Self {
             api,
             reports,
             player,
+            art_picker,
+            visualizer: Visualizer::new(viz, viz_rate),
+            visualizer_enabled: false,
             queue: Queue::default(),
             now: NowPlaying {
                 volume,
@@ -535,6 +556,8 @@ impl Playback {
         self.cover = Some(Cover {
             thumb: thumb.clone(),
             art: None,
+            protocol: None,
+            protocol_cells: None,
         });
         if self.api.try_send(ApiRequest::Cover { thumb }).is_err() {
             warn!("cover request dropped, API queue full");
@@ -549,10 +572,44 @@ impl Playback {
         match result {
             Ok(img) => {
                 c.art = Some(img);
+                c.protocol = None;
+                c.protocol_cells = None;
                 self.media_controls_dirty = true;
             }
             Err(e) => warn!("cover art: {e}"),
         }
+    }
+
+    /// the current track's cover art encoded for the terminal, fit into `cells`
+    /// (columns, rows); re-encodes only when the track or the target size changed
+    pub fn art_picker(&self) -> &ArtPicker {
+        &self.art_picker
+    }
+
+    pub fn art_protocol(&mut self, thumb: &str, cells: (u16, u16)) -> Option<&Protocol> {
+        let c = self.cover.as_mut().filter(|c| c.thumb == thumb)?;
+        let art = c.art.as_ref()?;
+        if c.protocol.is_none() || c.protocol_cells != Some(cells) {
+            let side = art.width().min(art.height());
+            let (ox, oy) = ((art.width() - side) / 2, (art.height() - side) / 2);
+            let square = imageops::crop_imm(art, ox, oy, side, side).to_image();
+            let size = Size {
+                width: cells.0,
+                height: cells.1,
+            };
+            match self.art_picker.new_protocol(
+                DynamicImage::ImageRgb8(square),
+                size,
+                Resize::Fit(Some(FilterType::Lanczos3)),
+            ) {
+                Ok(p) => {
+                    c.protocol = Some(p);
+                    c.protocol_cells = Some(cells);
+                }
+                Err(e) => warn!("cover art encode: {e:#}"),
+            }
+        }
+        c.protocol.as_ref()
     }
 
     fn sync_available_lyrics(&mut self) {
@@ -639,6 +696,15 @@ impl Playback {
         self.lyrics_enabled = !self.lyrics_enabled;
         self.lyrics = Lyrics::default();
         self.lyrics_offset = 0;
+    }
+
+    pub fn toggle_visualizer(&mut self) {
+        self.visualizer_enabled = !self.visualizer_enabled;
+    }
+
+    /// whether the visualizer should be ticking: enabled, and there is audible local output
+    pub fn visualizer_active(&self) -> bool {
+        self.visualizer_enabled && self.now.track.is_some() && !self.now.paused && !self.now.casting
     }
 
     pub fn sync_track_data(&mut self) {
